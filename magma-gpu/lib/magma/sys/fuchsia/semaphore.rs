@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 use std::any::Any;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -87,6 +89,7 @@ pub struct FuchsiaSemaphore {
     connection: Arc<PrimaryConnection>,
     inner: Mutex<Arc<FuchsiaEvent>>,
     use_flags: MagmaSemaphoreUseFlags,
+    is_shared: AtomicBool,
 }
 
 impl FuchsiaSemaphore {
@@ -113,6 +116,9 @@ impl FuchsiaSemaphore {
             connection,
             inner: Mutex::new(fuchsia_event),
             use_flags: info.use_flags,
+            is_shared: AtomicBool::new(
+                info.use_flags.contains(MagmaSemaphoreUseFlags::Exportable),
+            ),
         })
     }
 
@@ -129,6 +135,7 @@ impl FuchsiaSemaphore {
             connection,
             inner: Mutex::new(fuchsia_event),
             use_flags: MagmaSemaphoreUseFlags::Exportable,
+            is_shared: AtomicBool::new(true),
         })
     }
 
@@ -330,7 +337,7 @@ impl GenericSemaphore for FuchsiaSemaphore {
     }
 
     fn reset(&self) -> Result<()> {
-        if !self.use_flags.contains(MagmaSemaphoreUseFlags::Exportable) {
+        if !self.is_shared.load(Ordering::Acquire) {
             // Replace the underlying event with a fresh unsignaled one so that
             // an immediate reset after submit (e.g. vk_queue.c) cannot clear
             // ZX_EVENT_SIGNALED before the MSD consumes an in-flight wait on
@@ -381,6 +388,7 @@ impl GenericSemaphore for FuchsiaSemaphore {
         )?);
         let mut guard = self.inner.lock().map_err(|_| Error::InternalError)?;
         *guard = new_event;
+        self.is_shared.store(true, Ordering::Release);
         Ok(())
     }
 
